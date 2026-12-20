@@ -1,0 +1,62 @@
+{
+  "bot_name": "Hadas",
+  "settings": {
+    "max_posts_per_run": 10,
+    "max_seen_per_feed": 1000,
+    "description_max_chars": 350,
+    "request_timeout_seconds": 25,
+    "delay_between_posts_seconds": 1.0
+  },
+  "feeds": [
+    {
+      "key": "europol",
+      "channel": "#europol",
+      "name": "Europol",
+      "webhook_env": "DISCORD_WEBHOOK_EUROPOL",
+      "rss_url": "https://www.europol.europa.eu/cms/api/rss/news",
+      "website": "https://www.europol.europa.eu",
+      "color": "#1F4E9C",
+      "og_image_fallback": false
+    },
+    {
+      "key": "sneaker_news",
+      "channel": "#sneaker-news",
+      "name": "Sneaker News",
+      "webhook_env": "DISCORD_WEBHOOK_SNEAKER_NEWS",
+      "rss_url": "https://sneakernews.com/feed/",
+      "website": "https://sneakernews.com",
+      "color": "#D62828",
+      "og_image_fallback": true
+    },
+    {
+      "key": "some_pics",
+      "channel": "#some-pics",
+      "name": "Some.pics",
+      "webhook_env": "DISCORD_WEBHOOK_SOME_PICS",
+      "rss_url": "https://selah.some.pics/rss",
+      "website": "https://selah.some.pics",
+      "color": "#8E6CEF",
+      "og_image_fallback": true
+    },
+    {
+      "key": "nike",
+      "channel": "#nike",
+      "name": "Nike",
+      "webhook_env": "DISCORD_WEBHOOK_NIKE",
+      "rss_url": "https://investors.nike.com/news-events/press-releases/rss",
+      "website": "https://investors.nike.com",
+      "color": "#FF6600",
+      "og_image_fallback": false
+    },
+    {
+      "key": "wnba",
+      "channel": "#wnba",
+      "name": "WNBA",
+      "webhook_env": "DISCORD_WEBHOOK_WNBA",
+      "rss_url": "https://sports.yahoo.com/wnba/rss",
+      "website": "https://sports.yahoo.com/wnba",
+      "color": "#C8102E",
+      "og_image_fallback": true
+    }
+  ]
+}
