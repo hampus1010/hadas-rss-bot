@@ -31,11 +31,13 @@
     {
       "key": "some_pics",
       "channel": "#some-pics",
-      "name": "Some.pics",
+      "name": "some.pics",
       "webhook_env": "DISCORD_WEBHOOK_SOME_PICS",
       "rss_url": "https://selah.some.pics/rss",
       "website": "https://selah.some.pics",
       "color": "#8E6CEF",
+      "style": "picture",
+      "show_caption": true,
       "og_image_fallback": true
     },
     {

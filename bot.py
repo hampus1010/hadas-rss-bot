@@ -5,7 +5,7 @@ Modes (python bot.py --mode <mode>):
   test                   send a plain-text test message to all five channels
   initialize             record every article currently in the feeds, post nothing
   poll                   post articles that have not been posted before
-  test-some-pics-latest  post the newest Some.pics entry to check image display
+  test-some-pics-latest  post the newest some.pics entry to check image display
 
 Webhook URLs and the avatar URL come from environment variables (GitHub
 Secrets). Nothing secret is stored in this file or in config.json.
@@ -604,8 +604,27 @@ def build_embed(feed: dict, entry, settings: dict, image_url: str | None) -> dic
     return embed
 
 
-def deliver_embed(cfg: dict, avatar: str | None, webhook: str, embed: dict, settings: dict) -> None:
+def build_message(feed: dict, entry, settings: dict, image_url: str | None) -> tuple[str | None, dict]:
+    """Return (caption, embed). Feeds with style "picture" get a clean image-only embed."""
+    if feed.get("style") == "picture" and image_url:
+        embed: dict = {"image": {"url": image_url}}
+        link = (entry.get("link") or "").strip()
+        if link.startswith(("http://", "https://")):
+            embed["url"] = link  # kept for Discord, never shown as text
+        caption = None
+        if feed.get("show_caption", True):
+            text = html_to_text(entry.get("title")).replace("\n", " ").strip()
+            if text and not text.lower().startswith(("http://", "https://")):
+                caption = shorten(text, 200)
+        return caption, embed
+    return None, build_embed(feed, entry, settings, image_url)
+
+
+def deliver_embed(cfg: dict, avatar: str | None, webhook: str, embed: dict, settings: dict,
+                  content: str | None = None, fallback: dict | None = None) -> None:
     payload = base_payload(cfg, avatar)
+    if content:
+        payload["content"] = content
     payload["embeds"] = [embed]
     try:
         post_webhook(webhook, payload, timeout=settings["request_timeout_seconds"])
@@ -614,10 +633,20 @@ def deliver_embed(cfg: dict, avatar: str | None, webhook: str, embed: dict, sett
         if exc.status == 400 and "image" in embed:
             log(f"  Discord rejected the embed ({exc}); retrying without the image")
             plain = copy.deepcopy(payload)
-            plain["embeds"][0].pop("image", None)
+            if fallback is not None:
+                plain["embeds"] = [fallback]
+            else:
+                plain["embeds"][0].pop("image", None)
             post_webhook(webhook, plain, timeout=settings["request_timeout_seconds"])
             return
         raise
+
+
+def send_entry(cfg: dict, avatar: str | None, webhook: str, feed: dict, entry, settings: dict,
+               image_url: str | None) -> None:
+    caption, embed = build_message(feed, entry, settings, image_url)
+    fallback = build_embed(feed, entry, settings, None) if feed.get("style") == "picture" else None
+    deliver_embed(cfg, avatar, webhook, embed, settings, content=caption, fallback=fallback)
 
 
 # --------------------------------------------------------------------------
@@ -720,9 +749,8 @@ def process_feed(cfg: dict, feed: dict, seen: dict, avatar: str | None, mode: st
             log(f"  [{title[:70]}] no image found")
             if feed["key"] == "some_pics":
                 REPORT.warn(f"{feed['channel']}: no image found for '{title[:60]}'. Run test-some-pics-latest for details.")
-        embed = build_embed(feed, entry, settings, image_url)
         try:
-            deliver_embed(cfg, avatar, webhook, embed, settings)
+            send_entry(cfg, avatar, webhook, feed, entry, settings, image_url)
         except DiscordError as exc:
             if exc.status in (401, 403, 404):
                 REPORT.error(f"{feed['channel']}: Discord rejected the webhook ({exc}). Check the {feed['webhook_env']} secret.")
@@ -798,16 +826,15 @@ def run_test_some_pics(cfg: dict, avatar: str | None) -> None:
         log(f"media_content: {entry.get('media_content')}")
         log(f"media_thumbnail: {entry.get('media_thumbnail')}")
         log(f"enclosures: {entry.get('enclosures')}")
-    embed = build_embed(feed, entry, settings, chosen[0] if chosen else None)
     try:
-        deliver_embed(cfg, avatar, webhook, embed, settings)
+        send_entry(cfg, avatar, webhook, feed, entry, settings, chosen[0] if chosen else None)
     except DiscordError as exc:
         REPORT.error(f"{feed['channel']}: could not post the test entry - {exc}")
         return
     if chosen:
-        log(f"Posted the latest Some.pics entry to {feed['channel']}. Now look at the channel in Discord: the picture should appear inside the message.")
+        log(f"Posted the latest some.pics entry to {feed['channel']}. Now look at the channel in Discord: the picture should appear inside the message.")
     else:
-        log(f"Posted the latest Some.pics entry to {feed['channel']} WITHOUT a picture (none was found, see the error above).")
+        log(f"Posted the latest some.pics entry to {feed['channel']} WITHOUT a picture (none was found, see the error above).")
 
 
 # --------------------------------------------------------------------------
