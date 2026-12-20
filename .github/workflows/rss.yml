@@ -1,233 +1,37 @@
-import json
-import os
-import re
-import time
-from html.parser import HTMLParser
-from pathlib import Path
-from urllib.parse import urlparse
+name: Hadas RSS to Discord
 
-import feedparser
-import requests
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Choose what Hadas should do"
+        required: true
+        type: choice
+        default: test
+        options:
+          - test
+          - initialize
+          - poll
+          - test-some-pics-latest
 
-ROOT = Path(__file__).parent
-CONFIG_PATH = ROOT / "config.json"
-STATE_PATH = ROOT / "seen.json"
+permissions:
+  contents: write
 
+concurrency:
+  group: hadas-rss-to-discord
+  cancel-in-progress: false
 
-class RSSHTMLParser(HTMLParser):
-    """Extract readable text and image URLs from HTML inside RSS entries."""
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
 
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.text_parts = []
-        self.image_urls = []
-        self._ignored_tag_depth = 0
-
-    def handle_starttag(self, tag, attrs):
-        tag = tag.lower()
-        attrs = dict(attrs)
-
-        if tag in ("script", "style"):
-            self._ignored_tag_depth += 1
-        elif tag == "img":
-            src = attrs.get("src")
-            if src:
-                self.image_urls.append(src.strip())
-            alt = attrs.get("alt")
-            if alt:
-                self.text_parts.append(alt.strip())
-        elif tag in ("br", "p", "div", "li"):
-            self.text_parts.append(" ")
-
-    def handle_endtag(self, tag):
-        if tag.lower() in ("script", "style") and self._ignored_tag_depth:
-            self._ignored_tag_depth -= 1
-        elif tag.lower() in ("p", "div", "li"):
-            self.text_parts.append(" ")
-
-    def handle_data(self, data):
-        if not self._ignored_tag_depth and data.strip():
-            self.text_parts.append(data.strip())
-
-
-def parse_rss_html(value):
-    parser = RSSHTMLParser()
-    parser.feed(value or "")
-    text = re.sub(r"\s+", " ", " ".join(parser.text_parts)).strip()
-    images = [url for url in parser.image_urls if is_http_url(url)]
-    return text, images
-
-
-def is_http_url(value):
-    if not isinstance(value, str):
-        return False
-    parsed = urlparse(value.strip())
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
-
-
-def entry_content(entry):
-    """Return clean text and the first usable image found in an RSS entry."""
-    html_values = []
-
-    summary = entry.get("summary")
-    if summary:
-        html_values.append(summary)
-
-    for item in entry.get("content", []) or []:
-        value = item.get("value") if isinstance(item, dict) else None
-        if value:
-            html_values.append(value)
-
-    description = ""
-    image_url = None
-
-    for value in html_values:
-        text, images = parse_rss_html(value)
-        if not description and text:
-            description = text
-        if not image_url and images:
-            image_url = images[0]
-
-    # Some feeds publish images as Media RSS metadata rather than HTML.
-    if not image_url:
-        for key in ("media_thumbnail", "media_content"):
-            for media in entry.get(key, []) or []:
-                candidate = media.get("url") if isinstance(media, dict) else None
-                if is_http_url(candidate):
-                    image_url = candidate
-                    break
-            if image_url:
-                break
-
-    # Feedparser can expose a linked image as an enclosure.
-    if not image_url:
-        for enclosure in entry.get("enclosures", []) or []:
-            candidate = enclosure.get("href") or enclosure.get("url")
-            media_type = enclosure.get("type", "")
-            if is_http_url(candidate) and media_type.startswith("image/"):
-                image_url = candidate
-                break
-
-    return description[:3500], image_url
-
-
-def load_json(path, default):
-    if not path.exists():
-        return default
-    with path.open("r", encoding="utf-8") as handle:
-        return json.load(handle)
-
-
-def save_state(state):
-    STATE_PATH.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-
-def post_entry(webhook, username, avatar_url, channel_name, entry):
-    title = (entry.get("title") or "New RSS item").strip()[:256]
-    link = (entry.get("link") or "").strip()
-    description, image_url = entry_content(entry)
-
-    embed = {
-        "title": title,
-        "footer": {"text": channel_name},
-    }
-
-    if is_http_url(link):
-        embed["url"] = link
-    if description:
-        embed["description"] = description
-    if image_url:
-        embed["image"] = {"url": image_url}
-
-    payload = {
-        "username": username,
-        "embeds": [embed],
-        "allowed_mentions": {"parse": []},
-    }
-    if avatar_url:
-        payload["avatar_url"] = avatar_url
-
-    response = requests.post(webhook, json=payload, timeout=25)
-    if response.status_code == 429:
-        try:
-            delay = float(response.json().get("retry_after", 2))
-        except (ValueError, TypeError):
-            delay = 2
-        time.sleep(min(delay, 30))
-        response = requests.post(webhook, json=payload, timeout=25)
-    response.raise_for_status()
-
-
-def main():
-    config = load_json(CONFIG_PATH, {})
-    channels = config.get("channels", [])
-    if not channels:
-        raise SystemExit("No channels configured in config.json")
-
-    state = load_json(STATE_PATH, {"_initialized": False})
-    first_run = not state.get("_initialized", False)
-    avatar_url = os.environ.get("AVATAR_URL", "")
-    changed = False
-
-    for channel in channels:
-        channel_name = channel["name"]
-        webhook_secret = channel["webhook_secret"]
-        webhook = os.environ.get(webhook_secret)
-
-        if not webhook:
-            print(f"Skipping #{channel_name}: missing GitHub secret {webhook_secret}")
-            continue
-
-        username = channel.get("username", config.get("username", "Hadas"))
-        seen = set(state.get(channel_name, []))
-
-        for feed_url in channel.get("feeds", []):
-            print(f"Checking #{channel_name}: {feed_url}")
-            parsed = feedparser.parse(feed_url)
-
-            if parsed.bozo and not parsed.entries:
-                print(f"Could not read feed {feed_url}: {parsed.bozo_exception}")
-                continue
-
-            entries = list(reversed(parsed.entries))
-
-            # On the first run, record existing posts without sending old articles.
-            if first_run:
-                for entry in entries:
-                    key = entry.get("id") or entry.get("link")
-                    if key:
-                        seen.add(key)
-                continue
-
-            for entry in entries:
-                key = entry.get("id") or entry.get("link")
-                if not key or key in seen:
-                    continue
-
-                try:
-                    post_entry(webhook, username, avatar_url, channel_name, entry)
-                    seen.add(key)
-                    changed = True
-                    print(f"Posted to #{channel_name}: {entry.get('title', 'New RSS item')}")
-                    time.sleep(1)
-                except requests.RequestException as exc:
-                    print(f"Discord post failed in #{channel_name}: {exc}")
-                    break
-
-        state[channel_name] = sorted(seen)[-2000:]
-
-    if first_run:
-        state["_initialized"] = True
-        changed = True
-
-    if changed:
-        save_state(state)
-
-    print("Hadas RSS run complete.")
-
-
-if __name__ == "__main__":
-    main()
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+Generating a response
