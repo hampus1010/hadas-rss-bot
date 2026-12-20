@@ -642,8 +642,26 @@ def deliver_embed(cfg: dict, avatar: str | None, webhook: str, embed: dict, sett
         raise
 
 
+def build_link_post(entry) -> str | None:
+    """Plain message: title, then the link on its own line. Discord adds the preview itself."""
+    link = (entry.get("link") or "").strip()
+    if not link.startswith(("http://", "https://")):
+        return None
+    title = html_to_text(entry.get("title")).replace("\n", " ").strip()
+    if not title or title.lower().startswith(("http://", "https://")):
+        return link
+    return f"{shorten(title, 1500)}\n{link}"
+
+
 def send_entry(cfg: dict, avatar: str | None, webhook: str, feed: dict, entry, settings: dict,
                image_url: str | None) -> None:
+    if feed.get("style") != "picture":
+        text = build_link_post(entry)
+        if text:
+            payload = base_payload(cfg, avatar)
+            payload["content"] = text
+            post_webhook(webhook, payload, timeout=settings["request_timeout_seconds"])
+            return
     caption, embed = build_message(feed, entry, settings, image_url)
     fallback = build_embed(feed, entry, settings, None) if feed.get("style") == "picture" else None
     deliver_embed(cfg, avatar, webhook, embed, settings, content=caption, fallback=fallback)
