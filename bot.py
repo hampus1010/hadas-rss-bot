@@ -605,18 +605,24 @@ def build_embed(feed: dict, entry, settings: dict, image_url: str | None) -> dic
 
 
 def build_message(feed: dict, entry, settings: dict, image_url: str | None) -> tuple[str | None, dict]:
-    """Return (caption, embed). Feeds with style "picture" get a clean image-only embed."""
+    """Return (caption, embed). Feeds with style "picture" get the image plus a link to the post."""
     if feed.get("style") == "picture" and image_url:
         embed: dict = {"image": {"url": image_url}}
         link = (entry.get("link") or "").strip()
-        if link.startswith(("http://", "https://")):
-            embed["url"] = link  # kept for Discord, never shown as text
-        caption = None
+        has_link = link.startswith(("http://", "https://"))
+        if has_link:
+            embed["url"] = link
+
+        lines = []
         if feed.get("show_caption", True):
             text = html_to_text(entry.get("title")).replace("\n", " ").strip()
             if text and not text.lower().startswith(("http://", "https://")):
-                caption = shorten(text, 200)
-        return caption, embed
+                lines.append(shorten(text, 200))
+        if has_link:
+            # <...> stops Discord from adding a second preview under the picture
+            lines.append(f"[View post](<{link}>)")
+
+        return "\n".join(lines) or None, embed
     return None, build_embed(feed, entry, settings, image_url)
 
 
