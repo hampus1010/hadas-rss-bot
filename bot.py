@@ -7,9 +7,6 @@ Modes (python bot.py --mode <mode>):
   poll                   post articles that have not been posted before
   test-some-pics-latest  post the newest some.pics entry to check image display
 
-Articles are posted as Discord Components V2 cards (container with title,
-picture, divider and link).
-
 Webhook URLs and the avatar URL come from environment variables (GitHub
 Secrets). Nothing secret is stored in this file or in config.json.
 """
@@ -25,6 +22,7 @@ import re
 import sys
 import time
 from calendar import timegm
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -37,10 +35,6 @@ CONFIG_PATH = BASE_DIR / "config.json"
 SEEN_PATH = BASE_DIR / "seen.json"
 
 MODES = ("test", "initialize", "poll", "test-some-pics-latest")
-COMPONENTS_V2_FLAG = 1 << 15  # IS_COMPONENTS_V2 (32768)
-IMAGE_DESCRIPTION = "NOWHERE"  # shown as the description on every picture
-IMAGE_TEXT = "NOWHERE"  # visible text above every picture
-LINK_LABEL = "Läs mer"  # text of the link under the picture
 IN_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 
 USER_AGENT = (
@@ -529,8 +523,6 @@ def get_webhook(feed: dict) -> str | None:
 
 def post_webhook(webhook: str, payload: dict, timeout: float = 25, retries: int = 5) -> None:
     url = webhook + ("&" if "?" in webhook else "?") + "wait=true"
-    if payload.get("flags") == COMPONENTS_V2_FLAG:
-        url += "&with_components=true"  # required for webhooks to accept components
     for attempt in range(1, retries + 1):
         try:
             resp = SESSION.post(url, json=payload, timeout=timeout)
@@ -578,65 +570,101 @@ def base_payload(cfg: dict, avatar: str | None) -> dict:
     return payload
 
 
-def build_v2_components(feed: dict, entry, image_url: str | None) -> list[dict]:
-    """Components V2 card: spacer, NOWHERE text, picture, divider and a "Läs mer" link.
+def build_embed(feed: dict, entry, settings: dict, image_url: str | None) -> dict:
+    link = (entry.get("link") or "").strip()
+    title = html_to_text(entry.get("title")).replace("\n", " ").strip()
+    if not title:
+        title = f"New post from {feed['name']}"
+    description = html_to_text(entry.get("summary"))
+    if not description:
+        for item in entry.get("content") or []:
+            description = html_to_text(item.get("value"))
+            if description:
+                break
+    if description.strip().lower() == title.lower():
+        description = ""
+    description = shorten(description, int(settings["description_max_chars"]))
 
-    Every picture gets the text IMAGE_TEXT above it and the description IMAGE_DESCRIPTION.
-    Feeds with style "picture" (some.pics) show the title as a small caption under the picture.
-    """
+    embed: dict = {
+        "title": shorten(title, 256),
+        "color": int(str(feed.get("color", "#5865F2")).lstrip("#"), 16),
+        "author": {"name": feed["name"]},
+    }
+    if feed.get("website"):
+        embed["author"]["url"] = feed["website"]
+    if link.startswith(("http://", "https://")):
+        embed["url"] = link
+    if description:
+        embed["description"] = description
+    ts = entry_timestamp(entry)
+    if ts:
+        embed["timestamp"] = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    if image_url:
+        embed["image"] = {"url": image_url}
+    return embed
+
+
+def build_message(feed: dict, entry, settings: dict, image_url: str | None) -> tuple[str | None, dict]:
+    """Return (caption, embed). Feeds with style "picture" get a clean image-only embed."""
+    if feed.get("style") == "picture" and image_url:
+        embed: dict = {"image": {"url": image_url}}
+        link = (entry.get("link") or "").strip()
+        if link.startswith(("http://", "https://")):
+            embed["url"] = link  # kept for Discord, never shown as text
+        caption = None
+        if feed.get("show_caption", True):
+            text = html_to_text(entry.get("title")).replace("\n", " ").strip()
+            if text and not text.lower().startswith(("http://", "https://")):
+                caption = shorten(text, 200)
+        return caption, embed
+    return None, build_embed(feed, entry, settings, image_url)
+
+
+def deliver_embed(cfg: dict, avatar: str | None, webhook: str, embed: dict, settings: dict,
+                  content: str | None = None, fallback: dict | None = None) -> None:
+    payload = base_payload(cfg, avatar)
+    if content:
+        payload["content"] = content
+    payload["embeds"] = [embed]
+    try:
+        post_webhook(webhook, payload, timeout=settings["request_timeout_seconds"])
+    except DiscordError as exc:
+        # A rejected image should not block the article: retry once without it.
+        if exc.status == 400 and "image" in embed:
+            log(f"  Discord rejected the embed ({exc}); retrying without the image")
+            plain = copy.deepcopy(payload)
+            if fallback is not None:
+                plain["embeds"] = [fallback]
+            else:
+                plain["embeds"][0].pop("image", None)
+            post_webhook(webhook, plain, timeout=settings["request_timeout_seconds"])
+            return
+        raise
+
+
+def build_link_post(entry) -> str | None:
+    """Plain message: title, then the link on its own line. Discord adds the preview itself."""
+    link = (entry.get("link") or "").strip()
+    if not link.startswith(("http://", "https://")):
+        return None
     title = html_to_text(entry.get("title")).replace("\n", " ").strip()
     if not title or title.lower().startswith(("http://", "https://")):
-        title = f"New post from {feed['name']}"
-    link = (entry.get("link") or "").strip()
-    has_link = link.startswith(("http://", "https://"))
-
-    gallery = {
-        "type": 12,
-        "items": [{"media": {"url": image_url}, "description": IMAGE_DESCRIPTION}],
-    } if image_url else None
-
-    inner: list[dict] = [{"type": 14, "spacing": 1, "divider": False}]
-    if gallery:
-        inner.append({"type": 10, "content": IMAGE_TEXT})  # visible text above every picture
-        inner.append(gallery)
-    if feed.get("style") == "picture":
-        if feed.get("show_caption", True) or not gallery:
-            inner.append({"type": 10, "content": "-# " + shorten(title, 200)})
-        if not has_link and feed.get("website"):
-            link, has_link = feed["website"], True  # fall back to the some.pics site
-        if has_link:
-            inner.append({"type": 14, "spacing": 1, "divider": True})
-            inner.append({"type": 10, "content": f"[{LINK_LABEL}]({link})"})
-    else:
-        if gallery:
-            inner.append({"type": 14, "spacing": 1, "divider": True})
-        if not gallery:  # no picture: show the title so the card still says what it is about
-            inner.append({"type": 10, "content": shorten(title, 1000)})
-        if has_link:
-            inner.append({"type": 10, "content": f"[{LINK_LABEL}]({link})"})
-
-    return [{"type": 17, "components": inner}]
+        return link
+    return f"{shorten(title, 1500)}\n{link}"
 
 
 def send_entry(cfg: dict, avatar: str | None, webhook: str, feed: dict, entry, settings: dict,
                image_url: str | None) -> None:
-    timeout = settings["request_timeout_seconds"]
-
-    def post(url: str | None) -> None:
-        payload = base_payload(cfg, avatar)
-        payload["flags"] = COMPONENTS_V2_FLAG
-        payload["components"] = build_v2_components(feed, entry, url)
-        post_webhook(webhook, payload, timeout=timeout)
-
-    try:
-        post(image_url)
-    except DiscordError as exc:
-        # A rejected image should not block the article: retry once without it.
-        if exc.status == 400 and image_url:
-            log(f"  Discord rejected the message ({exc}); retrying without the image")
-            post(None)
+    if feed.get("style") != "picture":
+        text = build_link_post(entry)
+        if text:
+            payload = base_payload(cfg, avatar)
+            payload["content"] = text
+            post_webhook(webhook, payload, timeout=settings["request_timeout_seconds"])
             return
-        raise
+    caption, embed = build_message(feed, entry, settings, image_url)
+    fallback = build_embed(feed, entry, settings, None) if feed.get("style") == "picture" else None
+    deliver_embed(cfg, avatar, webhook, embed, settings, content=caption, fallback=fallback)
 
 
 # --------------------------------------------------------------------------
