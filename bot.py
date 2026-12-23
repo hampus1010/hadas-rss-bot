@@ -417,7 +417,7 @@ def find_image(feed: dict, entry, settings: dict) -> tuple[tuple[str, str] | Non
     candidates = collect_images(entry, base)
     if candidates:
         return candidates[0], candidates
-    if feed.get("og_image_fallback") and entry.get("link"):
+    if (feed.get("og_image_fallback") or feed.get("style") != "picture") and entry.get("link"):
         try:
             url = fetch_page_image(entry["link"], settings["request_timeout_seconds"])
         except requests.RequestException as exc:
@@ -523,6 +523,8 @@ def get_webhook(feed: dict) -> str | None:
 
 def post_webhook(webhook: str, payload: dict, timeout: float = 25, retries: int = 5) -> None:
     url = webhook + ("&" if "?" in webhook else "?") + "wait=true"
+    if "components" in payload:
+        url += "&with_components=true"  # required for cards sent through a webhook
     for attempt in range(1, retries + 1):
         try:
             resp = SESSION.post(url, json=payload, timeout=timeout)
@@ -648,28 +650,55 @@ def deliver_embed(cfg: dict, avatar: str | None, webhook: str, embed: dict, sett
         raise
 
 
-def build_link_post(entry) -> str | None:
-    """Plain message: title, then the link on its own line. Discord adds the preview itself."""
-    link = (entry.get("link") or "").strip()
-    if not link.startswith(("http://", "https://")):
-        return None
+def build_card(feed: dict, entry, image_url: str | None) -> list[dict]:
+    """A bordered card: linked title, large picture, small category line."""
     title = html_to_text(entry.get("title")).replace("\n", " ").strip()
     if not title or title.lower().startswith(("http://", "https://")):
-        return link
-    return f"{shorten(title, 1500)}\n{link}"
+        title = f"New post from {feed['name']}"
+    title = shorten(title, 256)
+    link = (entry.get("link") or "").strip()
+    if link.startswith(("http://", "https://")):
+        label = title.replace("[", "(").replace("]", ")")
+        heading = f"### [{label}]({requests.utils.requote_uri(link).replace(')', '%29')})"
+    else:
+        heading = f"### {title}"
+
+    category = ""
+    for tag in entry.get("tags") or []:
+        category = html_to_text(tag.get("term")).replace("\n", " ").strip()
+        if category:
+            break
+
+    parts: list[dict] = [{"type": 10, "content": heading}]  # text
+    if image_url:
+        parts.append({"type": 12, "items": [{"media": {"url": image_url}}]})  # picture
+    parts.append({"type": 10, "content": f"-# {shorten(category or 'News', 80)}"})
+    return [{"type": 17, "components": parts}]  # container
+
+
+def send_card(cfg: dict, avatar: str | None, webhook: str, feed: dict, entry, settings: dict,
+              image_url: str | None) -> None:
+    payload = base_payload(cfg, avatar)
+    payload["flags"] = 1 << 15  # Components V2
+    payload["components"] = build_card(feed, entry, image_url)
+    try:
+        post_webhook(webhook, payload, timeout=settings["request_timeout_seconds"])
+    except DiscordError as exc:
+        # A rejected image should not block the article: retry once without it.
+        if exc.status != 400 or not image_url:
+            raise
+        log(f"  Discord rejected the card ({exc}); retrying without the image")
+        payload["components"] = build_card(feed, entry, None)
+        post_webhook(webhook, payload, timeout=settings["request_timeout_seconds"])
 
 
 def send_entry(cfg: dict, avatar: str | None, webhook: str, feed: dict, entry, settings: dict,
                image_url: str | None) -> None:
     if feed.get("style") != "picture":
-        text = build_link_post(entry)
-        if text:
-            payload = base_payload(cfg, avatar)
-            payload["content"] = text
-            post_webhook(webhook, payload, timeout=settings["request_timeout_seconds"])
-            return
+        send_card(cfg, avatar, webhook, feed, entry, settings, image_url)
+        return
     caption, embed = build_message(feed, entry, settings, image_url)
-    fallback = build_embed(feed, entry, settings, None) if feed.get("style") == "picture" else None
+    fallback = build_embed(feed, entry, settings, None)
     deliver_embed(cfg, avatar, webhook, embed, settings, content=caption, fallback=fallback)
 
 
