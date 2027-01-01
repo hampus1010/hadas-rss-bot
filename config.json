@@ -59,6 +59,16 @@
       "website": "https://sports.yahoo.com/wnba",
       "color": "#C8102E",
       "og_image_fallback": true
+    },
+    {
+      "key": "und",
+      "channel": "#und",
+      "name": "UND",
+      "webhook_env": "DISCORD_WEBHOOK_UND",
+      "rss_url": "https://www.und.se/nyheter/",
+      "website": "https://www.und.se",
+      "type": "page",
+      "post_existing": true
     }
   ]
 }
