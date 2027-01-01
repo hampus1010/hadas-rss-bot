@@ -36,6 +36,7 @@ jobs:
       DISCORD_WEBHOOK_SOME_PICS: ${{ secrets.DISCORD_WEBHOOK_SOME_PICS }}
       DISCORD_WEBHOOK_NIKE: ${{ secrets.DISCORD_WEBHOOK_NIKE }}
       DISCORD_WEBHOOK_WNBA: ${{ secrets.DISCORD_WEBHOOK_WNBA }}
+      DISCORD_WEBHOOK_UND: ${{ secrets.DISCORD_WEBHOOK_UND }}
       AVATAR_URL: ${{ secrets.AVATAR_URL }}
     steps:
       - name: Check out repository
