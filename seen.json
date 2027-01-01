@@ -127,7 +127,9 @@
       "https://sneakernews.com/?p=1517547",
       "https://sneakernews.com/?p=1517479",
       "https://sneakernews.com/?p=1517368",
-      "https://sneakernews.com/?p=1515414"
+      "https://sneakernews.com/?p=1515414",
+      "https://sneakernews.com/?p=1516502",
+      "https://sneakernews.com/?p=1516562"
     ],
     "some_pics": [
       "https://some.pics/64601ba7ee90b",
@@ -385,7 +387,9 @@
       "https://some.pics/6b28e0e72884d",
       "https://some.pics/6b28e1151c5ea",
       "https://some.pics/6b2ad8c192c77",
-      "https://some.pics/6b2b0b96283be"
+      "https://some.pics/6b2b0b96283be",
+      "https://some.pics/6b382278d9564",
+      "https://some.pics/6b38229eeda49"
     ],
     "nike": [
       "https://investors.nike.com/news-events/press-releases/detail/572/nike-inc-declares-0-41-quarterly-dividend",
@@ -708,7 +712,12 @@
       "08b5a3ca-12cf-3687-b67f-44bca90baa84",
       "f334527a-fcba-3d59-bd19-ae654ba7df7d",
       "56d37080-8bcd-3da4-a34e-de7986817aed",
-      "b217aac7-7187-3776-8af2-2cba18e63167"
+      "b217aac7-7187-3776-8af2-2cba18e63167",
+      "a55c68fe-3c67-3dc3-aadd-e78654e7f123",
+      "72750bcc-03a3-36f3-8a35-e36b0c0de3b7"
+    ],
+    "und": [
+      "https://www.und.se/nyheter/und-ska-starka-svensk-underrattelseformaga/"
     ]
   }
 }
