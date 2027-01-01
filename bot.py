@@ -435,7 +435,40 @@ class FeedError(Exception):
     pass
 
 
-def fetch_feed(url: str, timeout: float):
+def read_page_list(url: str, markup: bytes):
+    """For sites without RSS: every link one level below the listing page is an article."""
+    soup = BeautifulSoup(markup, "html.parser")
+    area = soup.find("main") or soup
+    base = urlparse(url)
+    prefix = base.path.rstrip("/") + "/"
+    entries, seen_links = [], set()
+    for a in area.find_all("a", href=True):
+        link = urljoin(url, a["href"]).split("#")[0].split("?")[0]
+        parts = urlparse(link)
+        if parts.netloc != base.netloc or not parts.path.startswith(prefix) or parts.path == prefix:
+            continue
+        heading = a.find(["h1", "h2", "h3", "h4"])
+        title = (heading or a).get_text(" ", strip=True)
+        if link in seen_links or not title:
+            continue
+        seen_links.add(link)
+        entries.append(feedparser.FeedParserDict(id=link, link=link, title=title))
+    return feedparser.FeedParserDict(entries=entries)
+
+
+def page_headline(url: str, timeout: float) -> str | None:
+    """The article's own headline, cleaner than the text of the link on the listing page."""
+    try:
+        resp = SESSION.get(url, headers=PAGE_HEADERS, timeout=timeout)
+    except requests.RequestException:
+        return None
+    if resp.status_code != 200:
+        return None
+    h1 = BeautifulSoup(resp.content, "html.parser").find("h1")
+    return h1.get_text(" ", strip=True) if h1 else None
+
+
+def fetch_feed(url: str, timeout: float, page: bool = False):
     last_problem = "unknown error"
     response = None
     for attempt in range(1, 4):
@@ -454,7 +487,10 @@ def fetch_feed(url: str, timeout: float):
             sleep(3 * attempt)
     if response is None:
         raise FeedError(f"{last_problem} (after 3 attempts)")
-    parsed = feedparser.parse(response.content, sanitize_html=False, resolve_relative_uris=False)
+    if page:
+        parsed = read_page_list(url, response.content)
+    else:
+        parsed = feedparser.parse(response.content, sanitize_html=False, resolve_relative_uris=False)
     if not parsed.entries:
         reason = getattr(parsed, "bozo_exception", None)
         raise FeedError(f"no entries could be read from the response ({reason or 'feed is empty'})")
@@ -739,7 +775,7 @@ def process_feed(cfg: dict, feed: dict, seen: dict, avatar: str | None, mode: st
             row["note"] = "webhook secret missing/invalid"
             return row
     try:
-        parsed = fetch_feed(feed["rss_url"], settings["request_timeout_seconds"])
+        parsed = fetch_feed(feed["rss_url"], settings["request_timeout_seconds"], page=feed.get("type") == "page")
     except FeedError as exc:
         REPORT.warn(f"{feed['channel']}: could not read {feed['rss_url']} - {exc}")
         row["note"] = f"feed error: {exc}"
@@ -752,6 +788,8 @@ def process_feed(cfg: dict, feed: dict, seen: dict, avatar: str | None, mode: st
 
     history = seen["feeds"].get(feed["key"])
     cap = int(settings["max_seen_per_feed"])
+    if history is None and mode == "poll" and feed.get("post_existing"):
+        history = []  # post what is already there on the very first run
 
     if mode == "initialize" or history is None:
         history = list(history or [])
@@ -793,6 +831,10 @@ def process_feed(cfg: dict, feed: dict, seen: dict, avatar: str | None, mode: st
 
     log(f"{len(fresh)} new entries to post")
     for key, entry in fresh:
+        if feed.get("type") == "page":
+            headline = page_headline(entry["link"], settings["request_timeout_seconds"])
+            if headline:
+                entry["title"] = headline
         title = html_to_text(entry.get("title")).replace("\n", " ")
         chosen, candidates = find_image(feed, entry, settings)
         image_url = chosen[0] if chosen else None
